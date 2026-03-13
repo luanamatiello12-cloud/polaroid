@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Polaroid App</title>
+
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="Polaroid">
+    <link rel="apple-touch-icon" href="https://cdn-icons-png.flaticon.com/512/1042/1042339.png">
+    <meta name="mobile-web-app-capable" content="yes">
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+
+    <style>
+        html, body { 
+            overflow: hidden; 
+            position: fixed; 
+            width: 100%; 
+            height: 100%; 
+            background-color: #d8b4b4; 
+            display: flex; flex-direction: column; align-items: center; 
+            margin: 0; font-family: 'Courier New', monospace; 
+            touch-action: none;
+        }
+        
+        #flash { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: white; opacity: 0; z-index: 100; pointer-events: none; }
+        .flash-active { animation: flash-anim 0.3s ease-out; }
+        @keyframes flash-anim { 0% { opacity: 1; } 100% { opacity: 0; } }
+
+        .camera-container { 
+            position: relative; 
+            width: 95vw; max-width: 550px; 
+            display: flex; flex-direction: column; align-items: center; 
+            margin-top: 40px;
+        }
+
+        .camera-body { 
+            position: relative; 
+            width: 100%; height: 400px; 
+            background-color: #f7f3e8; border-radius: 40px 40px 0 0; 
+            z-index: 10; box-shadow: 0 15px 40px rgba(0,0,0,0.3); 
+        }
+        
+        #shutter-btn { 
+            position: absolute; top: -30px; right: 50px; 
+            width: 100px; height: 45px; 
+            background: #e74c3c; border-radius: 12px 12px 0 0; 
+            cursor: pointer; z-index: 11; border: none;
+            box-shadow: 0 -5px 0 #a93226;
+        }
+        #shutter-btn:active { transform: translateY(3px); box-shadow: none; }
+
+        /* Botão de Trocar Câmera */
+        #switch-btn {
+            position: absolute; top: 15px; left: 15px;
+            width: 50px; height: 50px;
+            background: rgba(0,0,0,0.6); color: white;
+            border: none; border-radius: 50%;
+            cursor: pointer; z-index: 25;
+            font-size: 20px; display: flex; align-items: center; justify-content: center;
+        }
+
+        .viewfinder { 
+            position: absolute; top: 65px; right: 35px; 
+            width: 160px; height: 180px; 
+            background: #000; border: 5px solid #6e6969; 
+            border-radius: 20px; overflow: hidden; 
+        }
+        
+        /* O efeito de espelho agora é controlado via JS */
+        #video-preview { width: 100%; height: 100%; object-fit: cover; }
+        
+        .lens { 
+            position: absolute; top: 55%; left: 50%; transform: translate(-50%, -40%); 
+            width: 100px; height: 100px; 
+            background: #222; border: 20px solid #8f8a8a; 
+            border-radius: 50%; z-index: 12; 
+        }
+
+        .camera-base { 
+            width: 105%; height: 120px; 
+            background-color: #722f37; border-radius: 0 0 55px 55px; 
+            z-index: 20; position: relative; 
+        }
+
+        .photo { 
+            position: absolute; top: 250px; left: 50%; transform: translateX(-50%); 
+            width: 320px; height: 400px; 
+            background: white; padding: 18px; 
+            box-shadow: 0 15px 50px rgba(0,0,0,0.4); 
+            z-index: 5; transition: 3.5s cubic-bezier(0.1, 0.5, 0.1, 1); opacity: 0; 
+        }
+        #canvas-capture { width: 100%; height: 320px; object-fit: cover; filter: brightness(0.15) blur(5px); transition: 8s ease-out; }
+        
+        .photo.eject { opacity: 1; transform: translateX(-50%) translateY(300px); }
+        .photo.eject #canvas-capture { filter: brightness(1) blur(0px); }
+
+        .status-msg { margin-top: 450px; color: #722f37; font-weight: bold; text-align: center; width: 80%; }
+    </style>
+</head>
+<body>
+
+    <div id="flash"></div>
+
+    <div class="camera-container">
+        <button id="switch-btn">🔄</button>
+        <button id="shutter-btn"></button>
+        <div class="camera-body">
+            <div class="viewfinder"><video id="video-preview" autoplay playsinline></video></div>
+            <div class="lens"></div>
+        </div>
+        <div class="camera-base"></div>
+        
+        <div id="photo-frame" class="photo">
+            <canvas id="canvas-capture"></canvas>
+            <div style="text-align:center; font-size:12px; margin-top:15px; font-weight: bold; color: #555;">momentos</div>
+        </div>
+    </div>
+
+    <div class="status-msg" id="msg">Toque no botão vermelho para capturar!</div>
+
+    <script>
+        const video = document.getElementById('video-preview');
+        const canvas = document.getElementById('canvas-capture');
+        const shutterBtn = document.getElementById('shutter-btn');
+        const switchBtn = document.getElementById('switch-btn');
+        const photoFrame = document.getElementById('photo-frame');
+        const msg = document.getElementById('msg');
+        const clickSound = new Audio('https://www.soundjay.com/mechanical/camera-shutter-click-08.mp3');
+
+        let currentStream;
+        let useFrontCamera = true;
+
+        async function startCamera() {
+            if (currentStream) {
+                currentStream.getTracks().forEach(track => track.stop());
+            }
+
+            const constraints = {
+                video: { facingMode: useFrontCamera ? "user" : "environment" }
+            };
+
+            try {
+                currentStream = await navigator.mediaDevices.getUserMedia(constraints);
+                video.srcObject = currentStream;
+                
+                // Aplica espelhamento apenas na câmera frontal
+                video.style.transform = useFrontCamera ? "scaleX(-1)" : "scaleX(1)";
+            } catch (err) {
+                msg.innerText = "Erro ao acessar câmera: " + err.message;
+            }
+        }
+
+        switchBtn.onclick = () => {
+            useFrontCamera = !useFrontCamera;
+            startCamera();
+        };
+
+        shutterBtn.onclick = () => {
+            clickSound.play();
+            document.getElementById('flash').classList.add('flash-active');
+            setTimeout(() => document.getElementById('flash').classList.remove('flash-active'), 300);
+
+            const ctx = canvas.getContext('2d');
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+
+            // Lógica de captura considerando o espelhamento
+            if (useFrontCamera) {
+                ctx.translate(canvas.width, 0);
+                ctx.scale(-1, 1);
+            }
+            
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+            photoFrame.classList.remove('eject');
+            void photoFrame.offsetWidth; 
+            photoFrame.classList.add('eject');
+            msg.innerText = "Revelando a sua Polaroid...";
+
+            setTimeout(() => {
+                html2canvas(photoFrame, { scale: 3 }).then(resCanvas => {
+                    const dataUrl = resCanvas.toDataURL('image/png');
+                    const link = document.createElement('a');
+                    link.href = dataUrl;
+                    link.download = 'polaroid_app.png';
+                    link.click();
+                    msg.innerText = "Pronto! Foto guardada na galeria.";
+                });
+            }, 1000);
+        };
+
+        // Inicia a primeira vez
+        startCamera();
+    </script>
+</body>
+</html>
